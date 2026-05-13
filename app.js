@@ -72,6 +72,15 @@ let procesandoSolicitud = false;
 // Canvas de A-Frame (para capturar frames)
 let aframeCanvas = null;
 
+const EXCLUDED_ENTITY_IDS = new Set([
+    "reticle",
+    "labels-container",
+    "camera-rig",
+    "info-panel",
+    "secure-warning",
+    "main-scene"
+]);
+
 // ============================================================================
 // FUNCIÓN: Esperar a que A-Frame esté completamente cargado
 // ============================================================================
@@ -214,6 +223,13 @@ async function capturarYAnalizar() {
     procesandoSolicitud = true;
     console.log("\n🎬 ===== CAPTURA INICIADA =====");
     console.log("📸 Capturando frame de la escena...");
+
+    const objetivoCentral = obtenerObjetivoCentral();
+    if (objetivoCentral && objetivoCentral.entity) {
+        console.log("✓ Objetivo central detectado:", objetivoCentral.entity.getAttribute("id") || objetivoCentral.entity.tagName);
+    } else {
+        console.log("ℹ️ No se detectó una entidad bajo la retícula central; se usará posición de respaldo");
+    }
     
     try {
         // Paso 1: Capturar frame
@@ -247,7 +263,7 @@ async function capturarYAnalizar() {
             console.log("✓ Respuesta recibida:");
             console.log("  Objeto:", respuesta.objeto);
             console.log("  Dato:", respuesta.dato_curioso);
-            crearEtiqueta3D(respuesta);
+            crearEtiqueta3D(respuesta, objetivoCentral);
         }
         
         console.log("===== CAPTURA COMPLETADA =====\n");
@@ -259,6 +275,106 @@ async function capturarYAnalizar() {
     } finally {
         procesandoSolicitud = false;
     }
+}
+
+function obtenerObjetivoCentral() {
+    try {
+        if (!scene || !camera || !scene.object3D) {
+            return null;
+        }
+
+        const camaraObject3D = camera.object3D || scene.camera;
+        if (!camaraObject3D) {
+            return null;
+        }
+
+        const origen = new THREE.Vector3();
+        const direccion = new THREE.Vector3();
+        camaraObject3D.getWorldPosition(origen);
+        camaraObject3D.getWorldDirection(direccion);
+
+        const raycaster = new THREE.Raycaster(origen, direccion);
+        const candidatos = [];
+
+        scene.object3D.traverseVisible((objeto3D) => {
+            if (!objeto3D.isMesh) {
+                return;
+            }
+
+            const entidad = encontrarEntidadAFrente(objeto3D);
+            if (!entidad || entidad === camera) {
+                return;
+            }
+
+            if (esEntidadExcluida(entidad)) {
+                return;
+            }
+
+            candidatos.push(objeto3D);
+        });
+
+        if (!candidatos.length) {
+            return null;
+        }
+
+        const impactos = raycaster.intersectObjects(candidatos, true);
+        if (!impactos.length) {
+            return null;
+        }
+
+        const impacto = impactos[0];
+        const entidad = encontrarEntidadAFrente(impacto.object);
+        if (!entidad) {
+            return null;
+        }
+
+        const caja = new THREE.Box3().setFromObject(entidad.object3D);
+        const centro = new THREE.Vector3();
+        const tamano = new THREE.Vector3();
+        caja.getCenter(centro);
+        caja.getSize(tamano);
+
+        return {
+            entity: entidad,
+            point: impacto.point.clone(),
+            center: centro,
+            size: tamano,
+            distance: impacto.distance
+        };
+    } catch (error) {
+        console.warn("⚠️ No se pudo calcular el objetivo central:", error.message);
+        return null;
+    }
+}
+
+function encontrarEntidadAFrente(objecto3D) {
+    let actual = objecto3D;
+
+    while (actual) {
+        if (actual.el) {
+            return actual.el;
+        }
+        actual = actual.parent;
+    }
+
+    return null;
+}
+
+function esEntidadExcluida(entidad) {
+    if (!entidad) {
+        return true;
+    }
+
+    if (EXCLUDED_ENTITY_IDS.has(entidad.id)) {
+        return true;
+    }
+
+    const tagName = entidad.tagName ? entidad.tagName.toLowerCase() : "";
+    if (tagName === "a-scene" || tagName === "a-camera" || tagName === "a-light") {
+        return true;
+    }
+
+    return false;
 }
 
 // ============================================================================
@@ -390,7 +506,7 @@ async function enviarAGemini(imageBase64) {
 // ============================================================================
 // FUNCIÓN: Crear etiqueta 3D flotante
 // ============================================================================
-function crearEtiqueta3D(datos) {
+function crearEtiqueta3D(datos, anclaje = null) {
     /**
      * Crea dinámicamente una entidad de A-Frame con texto 3D
      * que flota frente al usuario mostrando la respuesta de Gemini
@@ -407,10 +523,8 @@ function crearEtiqueta3D(datos) {
         // Crear contenedor que mira hacia la cámara
         const labelEntity = document.createElement("a-entity");
         labelEntity.setAttribute("id", labelId);
-        labelEntity.setAttribute(
-            "position",
-            `0 ${LABEL_VERTICAL_OFFSET} ${-LABEL_DISTANCE}`
-        );
+        const posicionBase = obtenerPosicionEtiqueta(anclaje);
+        labelEntity.setAttribute("position", `${posicionBase.x} ${posicionBase.y} ${posicionBase.z}`);
         labelEntity.setAttribute("look-at", "[camera]");
         
         // === FONDO VISUAL (rectángulo con borde) ===
@@ -490,8 +604,8 @@ function crearEtiqueta3D(datos) {
         // === ANIMACIÓN: Bobbing (flotación) ===
         const animBob = document.createElement("a-animation");
         animBob.setAttribute("attribute", "position");
-        animBob.setAttribute("from", `0 ${LABEL_VERTICAL_OFFSET} ${-LABEL_DISTANCE}`);
-        animBob.setAttribute("to", `0 ${LABEL_VERTICAL_OFFSET + 0.2} ${-LABEL_DISTANCE}`);
+        animBob.setAttribute("from", `${posicionBase.x} ${posicionBase.y} ${posicionBase.z}`);
+        animBob.setAttribute("to", `${posicionBase.x} ${posicionBase.y + 0.12} ${posicionBase.z}`);
         animBob.setAttribute("dur", "2000");
         animBob.setAttribute("direction", "alternate");
         animBob.setAttribute("easing", "easeInOutSine");
@@ -521,6 +635,22 @@ function crearEtiqueta3D(datos) {
         console.error("✗ Error al crear etiqueta 3D:", error);
         mostrarMensajeError("Error al mostrar etiqueta");
     }
+}
+
+function obtenerPosicionEtiqueta(anclaje) {
+    if (!anclaje) {
+        return { x: 0, y: LABEL_VERTICAL_OFFSET, z: -LABEL_DISTANCE };
+    }
+
+    const centro = anclaje.center || anclaje.point || new THREE.Vector3();
+    const tamanoY = anclaje.size ? anclaje.size.y : 0;
+    const offsetY = Math.max(0.18, tamanoY * 0.5 + 0.12);
+
+    return {
+        x: centro.x,
+        y: centro.y + offsetY,
+        z: centro.z
+    };
 }
 
 // ============================================================================
