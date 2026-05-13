@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prototipo MR - Meta Quest 3S con Gemini</title>
+    <!-- A-Frame: Framework para WebXR -->
+    <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+    
+    <style>
+        /* Estilos básicos de la página */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: Arial, sans-serif;
+        }
+        
+        /* Contenedor de información en pantalla (de escritorio, no visible en VR) */
+        #info-panel {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            color: #00ff00;
+            padding: 15px;
+            border-radius: 5px;
+            font-size: 12px;
+            z-index: 100;
+            max-width: 300px;
+            font-family: monospace;
+        }
+        
+        .status-label {
+            margin-bottom: 8px;
+            display: block;
+        }
+        
+        .status-active {
+            color: #00ff00;
+        }
+        
+        /* Cielo - Debe ser TRANSPARENTE para Passthrough
+           En MR, el canvas renderiza sobre la cámara de Passthrough
+           Por eso no necesitamos un cielo visible */
+        #main-scene {
+            background: transparent !important;
+        }
+
+        #secure-warning {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.88);
+            color: #fff;
+            z-index: 1000;
+            padding: 24px;
+            text-align: center;
+            font-family: monospace;
+        }
+
+        #secure-warning .card {
+            max-width: 720px;
+            border: 1px solid rgba(0, 255, 136, 0.35);
+            border-radius: 14px;
+            background: rgba(6, 14, 28, 0.96);
+            padding: 24px;
+            box-shadow: 0 0 0 1px rgba(0, 255, 136, 0.08), 0 24px 80px rgba(0, 0, 0, 0.5);
+        }
+
+        #secure-warning h1 {
+            margin: 0 0 12px;
+            color: #00ff88;
+            font-size: 24px;
+        }
+
+        #secure-warning p {
+            margin: 0 0 10px;
+            line-height: 1.45;
+        }
+
+        #secure-warning code {
+            display: inline-block;
+            margin-top: 8px;
+            padding: 8px 10px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 8px;
+            color: #9fffd2;
+        }
+    </style>
+</head>
+<body>
+    <div id="secure-warning">
+        <div class="card">
+            <h1>Necesitas HTTPS</h1>
+            <p>WebXR en Quest bloquea sensores y VR si abres la página por HTTP.</p>
+            <p>Abre esta app con el servidor HTTPS:</p>
+            <code>node servidor-https.js</code>
+            <p>Luego entra desde el navegador del visor usando <code>https://IP-DE-TU-PC:5000</code>.</p>
+            <p>Si el certificado auto-firmado sigue sin ser aceptado, usa <code>mkcert</code> para crear un certificado confiable o publica la app en un hosting HTTPS.</p>
+        </div>
+    </div>
+
+    <!-- Panel de información (visible en desktop) -->
+    <div id="info-panel">
+        <span class="status-label">A-Frame: <span class="status-active">Auto instalado ✓</span></span>
+        <span class="status-label">Estado: <span class="status-inactive">Cargando...</span></span>
+        <span class="status-label">Retícula: <span class="status-inactive">Buscando...</span></span>
+        <span class="status-label">API: Gemini 1.5 Flash ✓</span>
+    </div>
+
+    <!-- Escena A-Frame principal -->
+    <!-- webxr: Habilita WebXR para Meta Quest 3S -->
+    <a-scene 
+        webxr="requiredFeatures: hit-test; optionalFeatures: dom-overlay,local-floor,hand-tracking; overlayElement: #info-panel" 
+        renderer="alpha: true; colorManagement: true; antialias: true; pixelRatio: 1.5; sortTransparentObjects: true"
+        xr-mode-ui="enabled: true; XRMode: ar; enterAREnabled: true; enterVREnabled: false"
+        id="main-scene"
+        >
+        
+        <!-- Cámara con configuración mejorada para VR/MR -->
+        <a-entity id="camera-rig" position="0 1.6 0">
+            <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+            
+            <!-- RETÍCULA GRANDE Y BRILLANTE EN EL CENTRO -->
+            <a-entity 
+                id="reticle"
+                position="0 0 -2"
+                scale="0.1 0.1 0.1">
+                
+                <!-- Círculo exterior GRANDE -->
+                <a-circle 
+                    radius="2" 
+                    color="#00ff88" 
+                    opacity="1"
+                    material="side: double; emissive: #00ff88; emissiveIntensity: 1">
+                </a-circle>
+                
+                <!-- Punto central pulsante -->
+                <a-sphere 
+                    radius="0.5" 
+                    color="#00ffff"
+                    position="0 0 0.2"
+                    material="emissive: #00ffff; emissiveIntensity: 1">
+                </a-sphere>
+                
+                <!-- Anillo interior -->
+                <a-circle 
+                    radius="1.2" 
+                    color="#ff00ff" 
+                    opacity="0.7"
+                    position="0 0 0.1"
+                    material="side: double; emissive: #ff00ff; emissiveIntensity: 0.8">
+                </a-circle>
+            </a-entity>
+        </a-entity>
+
+        <!-- Contenedor para las etiquetas dinámicas -->
+        <a-entity id="labels-container"></a-entity>
+
+        <!-- ILUMINACIÓN: Solo para los elementos UI que se dibujan encima -->
+        <a-light type="ambient" color="#ffffff" intensity="1.2"></a-light>
+        <a-light type="directional" color="#4da6ff" position="-10 10 7" intensity="0.9"></a-light>
+        <a-light type="directional" color="#ff6b9d" position="10 10 -7" intensity="0.6"></a-light>
+        <a-light type="point" color="#00ffff" position="0 2 0" intensity="0.8"></a-light>
+
+        <!-- No hay objetos de prueba: la escena debe quedar limpia para passthrough -->
+
+    </a-scene>
+
+    <!-- Script principal de la aplicación -->
+    <script src="app.js"></script>
+</body>
+</html>
