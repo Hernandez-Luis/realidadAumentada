@@ -21,6 +21,46 @@ const mimeTypes = {
 
 // Manejador de requests
 const requestHandler = (req, res) => {
+    if (req.method === 'OPTIONS' && req.url === '/api/log') {
+        res.writeHead(204, {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'content-type'
+        });
+        res.end();
+        return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/log') {
+        let body = '';
+
+        console.log('[CLIENT LOG] POST /api/log recibido');
+
+        req.on('data', (chunk) => {
+            body += chunk.toString('utf8');
+        });
+
+        req.on('end', () => {
+            try {
+                const payload = JSON.parse(body || '{}');
+                const event = payload.event || 'unknown';
+                const timestamp = payload.timestamp || new Date().toISOString();
+                console.log(`[CLIENT LOG ${timestamp}] ${event}`, payload.data || {});
+            } catch (error) {
+                console.log('[CLIENT LOG] No se pudo parsear el mensaje:', body);
+            }
+
+            res.writeHead(204, {
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Methods': 'POST, OPTIONS',
+                'Access-Control-Allow-Headers': 'content-type'
+            });
+            res.end();
+        });
+
+        return;
+    }
+
     let filePath = path.join(DIR, req.url === '/' ? '/index.html' : req.url);
     
     if (!filePath.startsWith(DIR)) {

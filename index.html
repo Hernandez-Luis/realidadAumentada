@@ -30,6 +30,153 @@
             max-width: 300px;
             font-family: monospace;
         }
+
+        #hud-overlay {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 120;
+        }
+
+        #center-guide {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .center-guide-ring {
+            width: 24px;
+            height: 24px;
+            border: 1.5px solid rgba(0, 255, 136, 0.9);
+            border-radius: 50%;
+            box-shadow: 0 0 8px rgba(0, 255, 136, 0.28), inset 0 0 6px rgba(0, 255, 136, 0.16);
+            position: relative;
+            animation: pulseGuide 1.8s ease-in-out infinite;
+            backdrop-filter: blur(1px);
+        }
+
+        .center-guide-ring::before {
+            content: "";
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 3px;
+            height: 3px;
+            background: #00ffff;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            box-shadow: 0 0 8px rgba(0, 255, 255, 0.85);
+        }
+
+        .center-guide-label {
+            position: absolute;
+            top: calc(50% + 50px);
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 2px 4px;
+            border-radius: 999px;
+            background: rgba(0, 0, 0, 0.72);
+            border: 1px solid rgba(0, 255, 136, 0.3);
+            color: #dfffee;
+            font-size: 10px;
+            text-align: center;
+            white-space: nowrap;
+            box-shadow: 0 0 10px rgba(0, 255, 136, 0.12);
+        }
+
+        .hud-hint {
+            position: absolute;
+            right: 10px;
+            top: 10px;
+            width: min(340px, calc(100vw - 40px));
+            background: rgba(4, 10, 20, 0.84);
+            border: 1px solid rgba(0, 255, 136, 0.18);
+            border-radius: 14px;
+            padding: 14px 16px;
+            color: #edf7ff;
+            box-shadow: 0 16px 60px rgba(0, 0, 0, 0.35);
+            font-family: monospace;
+        }
+
+        .hud-hint-title {
+            margin: 0 0 10px;
+            color: #00ff88;
+            font-size: 13px;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+
+        .hud-hint-line {
+            margin: 0 0 8px;
+            line-height: 1.45;
+            font-size: 12px;
+            color: #cfe3ff;
+        }
+
+        .analysis-banner {
+            display: none;
+            align-items: center;
+            gap: 10px;
+            margin-top: 12px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: rgba(0, 255, 136, 0.09);
+            border: 1px solid rgba(0, 255, 136, 0.25);
+            color: #dfffee;
+            font-family: monospace;
+            font-size: 12px;
+            animation: pulseAnalysis 1.1s ease-in-out infinite;
+        }
+
+        .analysis-banner.is-visible {
+            display: flex;
+        }
+
+        .debug-feed {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: rgba(0, 0, 0, 0.45);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: #cfe3ff;
+            font-family: monospace;
+            font-size: 11px;
+            line-height: 1.35;
+            max-height: 112px;
+            overflow: auto;
+            white-space: pre-wrap;
+        }
+
+        .analysis-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #00ffff;
+            box-shadow: 0 0 14px rgba(0, 255, 255, 0.9);
+        }
+
+        @keyframes pulseAnalysis {
+            0%, 100% { transform: translateY(0); opacity: 0.78; }
+            50% { transform: translateY(-1px); opacity: 1; }
+        }
+
+        .hud-key {
+            display: inline-block;
+            min-width: 68px;
+            padding: 2px 8px;
+            margin-right: 8px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #ffffff;
+            text-align: center;
+        }
+
+        @keyframes pulseGuide {
+            0%, 100% { transform: scale(1); opacity: 0.95; }
+            50% { transform: scale(1.06); opacity: 1; }
+        }
         
         .status-label {
             margin-bottom: 8px;
@@ -104,17 +251,38 @@
     </div>
 
     <!-- Panel de información (visible en desktop) -->
-    <div id="info-panel">
-        <span class="status-label">A-Frame: <span class="status-active">Auto instalado ✓</span></span>
-        <span class="status-label">Estado: <span class="status-inactive">Cargando...</span></span>
-        <span class="status-label">Retícula: <span class="status-inactive">Buscando...</span></span>
-        <span class="status-label">API: Gemini 1.5 Flash ✓</span>
+    <div id="hud-overlay">
+        <div id="center-guide" aria-hidden="true">
+            <div class="center-guide-ring"></div>
+            <div class="center-guide-label">Centro de análisis de la IA</div>
+        </div>
+
+        <div class="hud-hint">
+            <p class="hud-hint-title">Controles y referencia</p>
+            <p class="hud-hint-line"><span class="hud-key">Trigger</span> toma la captura y la envía a la IA.</p>
+            <p class="hud-hint-line"><span class="hud-key">A</span> toma la captura y la envía a la IA.</p>
+            <p class="hud-hint-line"><span class="hud-key">Centro</span> marca el objeto que Gemini analizará en la imagen.</p>
+            <p class="hud-hint-line"><span class="hud-key">Espacio</span> sirve como disparo alterno en desktop.</p>
+            <div id="analysis-banner" class="analysis-banner" aria-live="polite">
+                <span class="analysis-dot"></span>
+                <span id="analysis-banner-text">Analizando la imagen...</span>
+            </div>
+            <div id="debug-feed" class="debug-feed">Esperando interacción...</div>
+        </div>
+
+        <div id="info-panel">
+            <span class="status-label">A-Frame: <span class="status-active">Auto instalado ✓</span></span>
+            <span class="status-label">Estado: <span class="status-inactive">Cargando...</span></span>
+            <span class="status-label">Retícula: <span class="status-inactive">Buscando...</span></span>
+            <span class="status-label">Análisis: <span class="status-inactive">En espera...</span></span>
+            <span class="status-label">API: Gemini 2.0 Flash ✓</span>
+        </div>
     </div>
 
     <!-- Escena A-Frame principal -->
     <!-- webxr: Habilita WebXR para Meta Quest 3S -->
     <a-scene 
-        webxr="requiredFeatures: hit-test; optionalFeatures: dom-overlay,local-floor,hand-tracking; overlayElement: #info-panel" 
+        webxr="requiredFeatures: hit-test; optionalFeatures: dom-overlay,local-floor,hand-tracking; overlayElement: #hud-overlay" 
         renderer="alpha: true; colorManagement: true; antialias: true; pixelRatio: 1.5; sortTransparentObjects: true"
         xr-mode-ui="enabled: true; XRMode: ar; enterAREnabled: true; enterVREnabled: false"
         id="main-scene"
@@ -122,38 +290,55 @@
         
         <!-- Cámara con configuración mejorada para VR/MR -->
         <a-entity id="camera-rig" position="0 1.6 0">
-            <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
-            
-            <!-- RETÍCULA GRANDE Y BRILLANTE EN EL CENTRO -->
-            <a-entity 
-                id="reticle"
-                position="0 0 -2"
-                scale="0.06 0.06 0.06">
-                
-                <!-- Círculo exterior GRANDE -->
-                <a-circle 
-                    radius="1.6" 
-                    color="#00ff88" 
-                    opacity="1"
-                    material="side: double; emissive: #00ff88; emissiveIntensity: 1">
-                </a-circle>
-                
-                <!-- Punto central pulsante -->
-                <a-sphere 
-                    radius="0.18" 
-                    color="#00ffff"
-                    position="0 0 0.2"
-                    material="emissive: #00ffff; emissiveIntensity: 1">
-                </a-sphere>
-                
-                <!-- Anillo interior -->
-                <a-circle 
-                    radius="0.85" 
-                    color="#ff00ff" 
-                    opacity="0.7"
-                    position="0 0 0.1"
-                    material="side: double; emissive: #ff00ff; emissiveIntensity: 0.8">
-                </a-circle>
+            <a-camera position="0 0 0" look-controls="enabled: false">
+                <!-- RETÍCULA GRANDE Y BRILLANTE EN EL CENTRO -->
+                <a-entity 
+                    id="reticle"
+                    position="0 0 -1.6"
+                    scale="0.06 0.06 0.06">
+                    
+                    <!-- Círculo exterior GRANDE -->
+                    <a-circle 
+                        radius="1.6" 
+                        color="#00ff88" 
+                        opacity="1"
+                        material="side: double; emissive: #00ff88; emissiveIntensity: 1">
+                    </a-circle>
+                    
+                    <!-- Punto central pulsante -->
+                    <a-sphere 
+                        radius="0.18" 
+                        color="#00ffff"
+                        position="0 0 0.2"
+                        material="emissive: #00ffff; emissiveIntensity: 1">
+                    </a-sphere>
+                    
+                    <!-- Anillo interior -->
+                    <a-circle 
+                        radius="0.85" 
+                        color="#ff00ff" 
+                        opacity="0.7"
+                        position="0 0 0.1"
+                        material="side: double; emissive: #ff00ff; emissiveIntensity: 0.8">
+                    </a-circle>
+                </a-entity>
+            </a-camera>
+
+            <!-- Controladores explícitos para Quest: necesarios para que A-Frame emita eventos de botones -->
+            <a-entity
+                id="right-controller"
+                oculus-touch-controls="hand: right"
+                laser-controls="hand: right"
+                raycaster="objects: .raycastable"
+                line="color: #00ffff; opacity: 0.35">
+            </a-entity>
+
+            <a-entity
+                id="left-controller"
+                oculus-touch-controls="hand: left"
+                laser-controls="hand: left"
+                raycaster="objects: .raycastable"
+                line="color: #00ffff; opacity: 0.2">
             </a-entity>
         </a-entity>
 

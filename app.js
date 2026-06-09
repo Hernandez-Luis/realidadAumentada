@@ -23,7 +23,7 @@
 const GEMINI_API_KEY = "AIzaSyD1ZYBVk01L15lOGtX48nyLPM6E03jkjws";
 
 // URL de la API de Google Gemini 1.5 Flash
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent";
+const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
 
 // Sistema prompt - Instrucciones para Gemini
 // Puedes modificar esto para cambiar cómo Gemini responde
@@ -53,6 +53,9 @@ const LABEL_DURATION = 8000; // 8 segundos
 // 0.3 = 30cm arriba del centro de visión
 const LABEL_VERTICAL_OFFSET = 0.3;
 
+// Porcentaje del frame que se recorta alrededor del centro antes de enviarlo a la IA.
+const CENTRAL_CROP_RATIO = 0.28;
+
 // ============================================================================
 // VARIABLES GLOBALES
 // ============================================================================
@@ -81,6 +84,20 @@ const EXCLUDED_ENTITY_IDS = new Set([
     "main-scene"
 ]);
 
+let reticleEntity = null;
+let reticleUpdateHandle = null;
+let lastReticleUpdate = 0;
+let statusLabelElement = null;
+let analysisStatusElement = null;
+let analysisBannerElement = null;
+let analysisBannerTextElement = null;
+let rightControllerEntity = null;
+let leftControllerEntity = null;
+let terminalLogReady = false;
+let debugFeedElement = null;
+let gamepadWatchHandle = null;
+let lastGamepadButtonStates = new Map();
+
 // ============================================================================
 // FUNCIÓN: Esperar a que A-Frame esté completamente cargado
 // ============================================================================
@@ -96,6 +113,28 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
         scene.addEventListener("loaded", inicializarAplicacion);
     }
+});
+
+window.addEventListener("error", (event) => {
+    console.error("✗ Error global detectado:", event.message, event.error || "");
+    reportarTerminal("js_error", {
+        message: event.message,
+        filename: event.filename,
+        lineno: event.lineno,
+        colno: event.colno,
+        stack: event.error && event.error.stack ? event.error.stack : null
+    });
+    actualizarPanelDepuracion(`Error JS: ${event.message}`);
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+    const message = event.reason && event.reason.message ? event.reason.message : String(event.reason);
+    console.error("✗ Promesa rechazada sin manejar:", event.reason);
+    reportarTerminal("promise_rejection", {
+        message,
+        stack: event.reason && event.reason.stack ? event.reason.stack : null
+    });
+    actualizarPanelDepuracion(`Promise rechazada: ${message}`);
 });
 
 /**
@@ -120,7 +159,9 @@ function inicializarAplicacion() {
     if (renderer) {
         console.log("✓ Renderer WebGL activo");
         console.log("  Resolución:", renderer.getPixelRatio());
-        console.log("  Tamaño:", renderer.getSize().width + "x" + renderer.getSize().height);
+        const rendererSize = new THREE.Vector2();
+        renderer.getSize(rendererSize);
+        console.log("  Tamaño:", rendererSize.x + "x" + rendererSize.y);
         if (renderer.setClearColor) {
             renderer.setClearColor(0x000000, 0);
         }
@@ -137,13 +178,30 @@ function inicializarAplicacion() {
     }
     
     // Verificar retícula
-    const reticle = scene.querySelector("#reticle");
-    if (reticle) {
+    reticleEntity = scene.querySelector("#reticle");
+    if (reticleEntity) {
         console.log("✓ Retícula encontrada");
-        console.log("  Escala:", reticle.getAttribute("scale"));
+        console.log("  Escala:", reticleEntity.getAttribute("scale"));
+        iniciarSeguimientoReticula();
     } else {
         console.warn("⚠️ Retícula NO encontrada");
     }
+
+    statusLabelElement = document.querySelector('#info-panel .status-label:nth-of-type(2) .status-inactive');
+    analysisStatusElement = document.querySelector('#info-panel .status-label:nth-of-type(4) .status-inactive');
+    analysisBannerElement = document.getElementById('analysis-banner');
+    analysisBannerTextElement = document.getElementById('analysis-banner-text');
+    debugFeedElement = document.getElementById('debug-feed');
+    rightControllerEntity = document.getElementById('right-controller');
+    leftControllerEntity = document.getElementById('left-controller');
+    configurarControladoresQuest();
+    configurarMonitoreoVR();
+    reportarTerminal("app_init", {
+        message: "Aplicación inicializada",
+        secureContext: window.isSecureContext,
+        hasCanvas: !!aframeCanvas,
+        hasReticle: !!reticleEntity
+    });
     
     // Verificar si hay objetos de prueba
     const spheres = scene.querySelectorAll("a-sphere");
@@ -164,7 +222,7 @@ function inicializarAplicacion() {
     }
     
     console.log("=== LISTA PARA USAR ===");
-    console.log("Presiona click o ESPACIO para capturar");
+    console.log("Presiona click, ESPACIO o el botón A para capturar");
     
     // Configurar listeners
     configurarContratos();
@@ -188,10 +246,35 @@ function configurarContratos() {
     /**
      * Detecta clicks del mouse (para pruebas en desktop)
      */
-    document.addEventListener("click", () => {
-        console.log("👆 Click detectado - iniciando captura...");
+    const dispararDesdeEntrada = (evento) => {
+        const origen = evento && evento.type ? evento.type : "entrada";
+        console.log(`👆 ${origen} detectado - iniciando captura...`);
         capturarYAnalizar();
-    });
+    };
+
+    document.addEventListener("pointerdown", dispararDesdeEntrada, true);
+    document.addEventListener("mousedown", dispararDesdeEntrada, true);
+    document.addEventListener("click", dispararDesdeEntrada, true);
+
+    if (scene) {
+        scene.addEventListener("selectstart", () => {
+            console.log("🎮 Trigger del visor detectado - iniciando captura...");
+            capturarYAnalizar();
+        });
+
+        scene.addEventListener("buttondown", (event) => {
+            console.log("🎮 Botón genérico detectado:", event.detail || {});
+            const detalle = event && event.detail ? String(event.detail.id || event.detail.name || "").toLowerCase() : "";
+            if (!detalle || detalle.includes("a") || detalle.includes("trigger") || detalle.includes("thumb") || detalle.includes("right")) {
+                capturarYAnalizar();
+            }
+        });
+
+        scene.addEventListener("squeezestart", () => {
+            console.log("🎮 Grip/trigger alterno detectado - iniciando captura...");
+            capturarYAnalizar();
+        });
+    }
     
     /**
      * Detectar cuando el usuario presiona una tecla
@@ -207,7 +290,152 @@ function configurarContratos() {
     console.log("✓ Controles configurados:");
     console.log("  - Click izquierdo");
     console.log("  - Barra ESPACIO");
+    console.log("  - Botón A del control derecho");
     console.log("  - Trigger de Meta Quest (si aplica)");
+}
+
+function configurarControladoresQuest() {
+    const controlDerecho = rightControllerEntity;
+    const controlIzquierdo = leftControllerEntity;
+
+    if (controlDerecho) {
+        controlDerecho.addEventListener("abuttondown", dispararCapturaControl);
+        controlDerecho.addEventListener("triggerdown", dispararCapturaControl);
+        controlDerecho.addEventListener("gripdown", dispararCapturaControl);
+        controlDerecho.addEventListener("thumbstickdown", dispararCapturaControl);
+        controlDerecho.addEventListener("buttondown", (event) => {
+            console.log("🎮 buttondown derecho:", event.detail || {});
+            dispararCapturaControl(event);
+        });
+    }
+
+    if (controlIzquierdo) {
+        controlIzquierdo.addEventListener("xbuttondown", dispararCapturaControl);
+        controlIzquierdo.addEventListener("triggerdown", dispararCapturaControl);
+        controlIzquierdo.addEventListener("gripdown", dispararCapturaControl);
+        controlIzquierdo.addEventListener("buttondown", (event) => {
+            console.log("🎮 buttondown izquierdo:", event.detail || {});
+            dispararCapturaControl(event);
+        });
+    }
+
+    if (scene) {
+        scene.addEventListener("controllerconnected", (event) => {
+            console.log("🎮 Control conectado:", event.detail && event.detail.name ? event.detail.name : event.target.id || "desconocido");
+        });
+    }
+
+    console.log("✓ Controladores Quest inicializados");
+}
+
+function dispararCapturaControl(event) {
+    const origen = event && event.type ? event.type : "control";
+    console.log(`🎮 ${origen} detectado - iniciando captura...`);
+    actualizarPanelDepuracion(`Entrada detectada: ${origen}`);
+    capturarYAnalizar();
+}
+
+function configurarMonitoreoVR() {
+    if (!scene) {
+        return;
+    }
+
+    scene.addEventListener("enter-vr", iniciarMonitoreoGamepads);
+    scene.addEventListener("exit-vr", detenerMonitoreoGamepads);
+
+    if (scene.is && scene.is("vr-mode")) {
+        iniciarMonitoreoGamepads();
+    }
+}
+
+function iniciarMonitoreoGamepads() {
+    if (gamepadWatchHandle) {
+        return;
+    }
+
+    const revisar = () => {
+        gamepadWatchHandle = window.setTimeout(revisar, 120);
+
+        const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (const gamepad of gamepads) {
+            if (!gamepad || !gamepad.connected) {
+                continue;
+            }
+
+            const id = String(gamepad.id || "").toLowerCase();
+            const isRightHand = id.includes("right") || id.includes("oculus touch (right)") || id.includes("openxr right");
+            if (!isRightHand) {
+                continue;
+            }
+
+            const states = Array.from(gamepad.buttons || []).map((button, index) => ({
+                index,
+                pressed: !!button.pressed,
+                touched: !!button.touched,
+                value: Number(button.value || 0)
+            }));
+
+            const previousStates = lastGamepadButtonStates.get(gamepad.index) || [];
+            for (const state of states) {
+                const previous = previousStates[state.index] || {};
+                if (state.pressed && !previous.pressed) {
+                    console.log("🎮 Gamepad detectó botón presionado:", gamepad.id, state);
+                    actualizarPanelDepuracion(`Botón control derecho: ${state.index}`);
+                    capturarYAnalizar();
+                    break;
+                }
+            }
+
+            lastGamepadButtonStates.set(gamepad.index, states);
+        }
+    };
+
+    revisar();
+    actualizarPanelDepuracion("Monitoreo VR activo");
+    reportarTerminal("vr_watch_started", { message: "Monitoreo de gamepads activo" });
+}
+
+function detenerMonitoreoGamepads() {
+    if (gamepadWatchHandle) {
+        window.clearTimeout(gamepadWatchHandle);
+        gamepadWatchHandle = null;
+    }
+
+    lastGamepadButtonStates.clear();
+    actualizarPanelDepuracion("Monitoreo VR detenido");
+}
+
+function iniciarSeguimientoReticula() {
+    if (reticleUpdateHandle) {
+        return;
+    }
+
+    const actualizar = (time) => {
+        reticleUpdateHandle = window.requestAnimationFrame(actualizar);
+
+        if (!reticleEntity || !scene || !camera || !scene.camera) {
+            return;
+        }
+
+        if (time - lastReticleUpdate < 75) {
+            return;
+        }
+
+        lastReticleUpdate = time;
+
+        const objetivoCentral = obtenerObjetivoCentral();
+        if (objetivoCentral && objetivoCentral.point && camera.object3D) {
+            const puntoLocal = camera.object3D.worldToLocal(objetivoCentral.point.clone());
+            reticleEntity.object3D.position.copy(puntoLocal);
+            reticleEntity.object3D.visible = true;
+            return;
+        }
+
+        reticleEntity.object3D.position.set(0, 0, -1.6);
+        reticleEntity.object3D.visible = true;
+    };
+
+    reticleUpdateHandle = window.requestAnimationFrame(actualizar);
 }
 
 // ============================================================================
@@ -221,6 +449,12 @@ async function capturarYAnalizar() {
     }
     
     procesandoSolicitud = true;
+    setEstadoAnalisis(true, "Analizando la imagen...");
+    actualizarPanelDepuracion("Analizando la imagen...");
+    await reportarTerminal("analysis_start", {
+        message: "Inicio de captura y análisis",
+        mode: scene && scene.is("vr-mode") ? "vr" : "desktop"
+    });
     console.log("\n🎬 ===== CAPTURA INICIADA =====");
     console.log("📸 Capturando frame de la escena...");
 
@@ -233,22 +467,34 @@ async function capturarYAnalizar() {
     
     try {
         // Paso 1: Capturar frame
-        const imageBase64 = capturarFrameEnBase64();
+        const imageBase64 = capturarRegionCentralEnBase64();
         
         if (!imageBase64) {
             console.error("✗ Error al capturar el frame");
+            await reportarTerminal("analysis_error", {
+                stage: "capture",
+                message: "No se pudo capturar el frame"
+            });
             mostrarMensajeError("Error: No se pudo capturar frame");
             procesandoSolicitud = false;
+            setEstadoAnalisis(false, "Error al capturar");
+            actualizarPanelDepuracion("Error al capturar frame");
             return;
         }
         
-        console.log("✓ Frame capturado:", imageBase64.length, "bytes");
+        console.log("✓ Región central capturada:", imageBase64.length, "bytes");
         
         // Paso 2: Validar API Key
         if (!GEMINI_API_KEY || GEMINI_API_KEY === "TU_API_KEY_AQUI") {
             console.error("✗ API Key no configurada");
+            await reportarTerminal("analysis_error", {
+                stage: "config",
+                message: "API Key no configurada"
+            });
             mostrarMensajeError("Configura API Key en app.js línea 24");
             procesandoSolicitud = false;
+            setEstadoAnalisis(false, "API no configurada");
+            actualizarPanelDepuracion("API Key no configurada");
             return;
         }
         
@@ -263,15 +509,29 @@ async function capturarYAnalizar() {
             console.log("✓ Respuesta recibida:");
             console.log("  Objeto:", respuesta.objeto);
             console.log("  Dato:", respuesta.dato_curioso);
+            console.log("  Respuesta completa:", respuesta);
+            await reportarTerminal("analysis_result", {
+                ok: true,
+                respuesta
+            });
             crearEtiqueta3D(respuesta, objetivoCentral);
+            actualizarPanelDepuracion(`Resultado: ${respuesta.objeto}`);
         }
         
         console.log("===== CAPTURA COMPLETADA =====\n");
+        setEstadoAnalisis(false, "Análisis completado");
         
     } catch (error) {
         console.error("✗ Error en el proceso:", error.message);
         console.error("  Stack:", error.stack);
+        await reportarTerminal("analysis_error", {
+            stage: "process",
+            message: error.message,
+            stack: error.stack
+        });
         mostrarMensajeError("Error: " + error.message);
+        setEstadoAnalisis(false, "Error en el análisis");
+        actualizarPanelDepuracion(`Error IA: ${error.message}`);
     } finally {
         procesandoSolicitud = false;
     }
@@ -414,6 +674,63 @@ function capturarFrameEnBase64() {
 }
 
 // ============================================================================
+// FUNCIÓN: Capturar la región central del canvas en Base64
+// ============================================================================
+function capturarRegionCentralEnBase64() {
+    try {
+        if (!aframeCanvas) {
+            throw new Error("Canvas de A-Frame no disponible");
+        }
+
+        const sourceWidth = aframeCanvas.width;
+        const sourceHeight = aframeCanvas.height;
+        const cropSize = Math.floor(Math.min(sourceWidth, sourceHeight) * CENTRAL_CROP_RATIO);
+        const cropX = Math.floor((sourceWidth - cropSize) / 2);
+        const cropY = Math.floor((sourceHeight - cropSize) / 2);
+
+        const offscreenCanvas = document.createElement("canvas");
+        offscreenCanvas.width = cropSize;
+        offscreenCanvas.height = cropSize;
+
+        const context = offscreenCanvas.getContext("2d");
+        if (!context) {
+            throw new Error("No se pudo crear el contexto 2D para la captura central");
+        }
+
+        context.drawImage(
+            aframeCanvas,
+            cropX,
+            cropY,
+            cropSize,
+            cropSize,
+            0,
+            0,
+            cropSize,
+            cropSize
+        );
+
+        const imageData = offscreenCanvas.toDataURL("image/jpeg", 0.85);
+
+        if (!imageData) {
+            throw new Error("No se pudo convertir la captura central a Base64");
+        }
+
+        const base64String = imageData.split(",")[1];
+
+        if (!base64String) {
+            throw new Error("Base64 de la captura central está vacío");
+        }
+
+        console.log("  Tamaño del recorte central:", cropSize + "x" + cropSize);
+        console.log("  Tamaño del frame recortado:", (base64String.length / 1024).toFixed(2), "KB");
+        return base64String;
+    } catch (error) {
+        console.error("✗ Error al capturar la región central:", error.message);
+        throw error;
+    }
+}
+
+// ============================================================================
 // FUNCIÓN: Enviar imagen a Google Gemini 1.5 Flash
 // ============================================================================
 async function enviarAGemini(imageBase64) {
@@ -429,10 +746,16 @@ async function enviarAGemini(imageBase64) {
         // Construir el payload (cuerpo de la solicitud)
         // Gemini acepta múltiples formatos: base64, text, url, etc.
         const payload = {
+            systemInstruction: {
+                parts: [
+                    {
+                        text: SYSTEM_PROMPT
+                    }
+                ]
+            },
             contents: [
                 {
-                    // System instruction - define el comportamiento de la IA
-                    system: SYSTEM_PROMPT,
+                    role: "user",
                     parts: [
                         {
                             // Enviar la imagen en Base64
@@ -453,7 +776,8 @@ async function enviarAGemini(imageBase64) {
                 temperature: 0.7,        // Cuán creativo es (0-2)
                 top_p: 0.95,            // Diversidad de respuesta
                 top_k: 40,              // Top-k sampling
-                max_output_tokens: 500  // Máximo tokens en respuesta
+                max_output_tokens: 500,  // Máximo tokens en respuesta
+                responseMimeType: "application/json"
             }
         };
         
@@ -465,18 +789,32 @@ async function enviarAGemini(imageBase64) {
             },
             body: JSON.stringify(payload)
         });
+
+        console.log("🌐 Respuesta HTTP Gemini:", respuesta.status, respuesta.statusText);
+        await reportarTerminal("gemini_http", {
+            status: respuesta.status,
+            statusText: respuesta.statusText
+        });
         
         // Verificar si la solicitud fue exitosa
         if (!respuesta.ok) {
             const errorData = await respuesta.json();
+            console.error("✗ Error HTTP de Gemini:", errorData);
+            await reportarTerminal("gemini_error", {
+                status: respuesta.status,
+                error: errorData
+            });
             throw new Error(`Error Gemini (${respuesta.status}): ${errorData.error.message}`);
         }
         
         // Parsear la respuesta JSON
         const datos = await respuesta.json();
+        console.log("🧾 Respuesta cruda de Gemini:", datos);
+        await reportarTerminal("gemini_raw", datos);
         
         // Extraer el texto de la respuesta
         const textoRespuesta = datos.candidates[0].content.parts[0].text;
+        console.log("🧵 Texto de Gemini:", textoRespuesta);
         
         // Intentar parsear como JSON
         // La IA debería devolver un JSON con formato: {"objeto": "...", "dato_curioso": "..."}
@@ -485,10 +823,15 @@ async function enviarAGemini(imageBase64) {
             const jsonMatch = textoRespuesta.match(/\{[\s\S]*\}/);
             if (jsonMatch) {
                 const jsonRespuesta = JSON.parse(jsonMatch[0]);
+                console.log("✅ JSON parseado correctamente:", jsonRespuesta);
                 return jsonRespuesta;
             }
         } catch (parseError) {
             console.warn("⚠️ No se pudo parsear JSON, usando respuesta de texto");
+            await reportarTerminal("gemini_parse_warning", {
+                message: parseError.message,
+                rawText: textoRespuesta
+            });
         }
         
         // Si no es JSON válido, crear un objeto con la respuesta de texto
@@ -499,6 +842,10 @@ async function enviarAGemini(imageBase64) {
         
     } catch (error) {
         console.error("✗ Error al comunicarse con Gemini:", error);
+        await reportarTerminal("gemini_exception", {
+            message: error.message,
+            stack: error.stack
+        });
         throw error;
     }
 }
@@ -680,6 +1027,64 @@ function mostrarMensajeInfo(mensaje) {
         objeto: "ℹ️ INFO",
         dato_curioso: mensaje
     });
+}
+
+function setEstadoAnalisis(analizando, mensaje) {
+    if (analysisStatusElement) {
+        analysisStatusElement.textContent = mensaje;
+        analysisStatusElement.className = analizando ? "status-active" : "status-inactive";
+    }
+
+    if (analysisBannerElement) {
+        analysisBannerElement.classList.toggle("is-visible", analizando);
+    }
+
+    if (analysisBannerTextElement) {
+        analysisBannerTextElement.textContent = mensaje;
+    }
+}
+
+function actualizarPanelDepuracion(mensaje) {
+    if (debugFeedElement) {
+        const time = new Date().toLocaleTimeString();
+        debugFeedElement.textContent = `[${time}] ${mensaje}`;
+    }
+}
+
+async function reportarTerminal(evento, data = {}) {
+    try {
+        terminalLogReady = true;
+        const payload = {
+            event: evento,
+            timestamp: new Date().toISOString(),
+            data
+        };
+
+        console.log(`[PIPELINE ${evento}]`, data);
+
+        const body = JSON.stringify(payload);
+        const endpoint = "/api/log";
+
+        if (navigator.sendBeacon) {
+            const beaconOk = navigator.sendBeacon(endpoint, new Blob([body], { type: "application/json" }));
+            if (beaconOk) {
+                return;
+            }
+        }
+
+        await fetch(endpoint, {
+            method: "POST",
+            headers: {
+                "Content-Type": "text/plain;charset=UTF-8"
+            },
+            body,
+            keepalive: true
+        });
+    } catch (error) {
+        terminalLogReady = false;
+        console.warn("⚠️ No se pudo enviar log al servidor:", error.message);
+        console.warn("⚠️ La página sigue mostrando logs en consola, pero el terminal no recibió el POST /api/log");
+    }
 }
 
 // ============================================================================
