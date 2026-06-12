@@ -20,10 +20,55 @@
 
 // ⚠️ IMPORTANTE: Reemplaza esto con tu API Key de Google Gemini
 // Obtén tu API Key en: https://ai.google.dev/
-const GEMINI_API_KEY = "AIzaSyD1ZYBVk01L15lOGtX48nyLPM6E03jkjws";
 
-// URL de la API de Google Gemini 1.5 Flash
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
+require("dotenv").config();
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+
+// Modelo por defecto. Se puede cambiar una sola vez desde la consola y queda guardado.
+const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash";
+const GEMINI_FALLBACK_MODELS = ["gemini-2.5-flash-lite"];
+const GEMINI_STORAGE_KEYS = {
+    apiKey: "mrGeminiApiKey",
+    model: "mrGeminiModel"
+};
+
+function obtenerConfiguracionGemini() {
+    const storage = window.localStorage;
+    const modeloGuardado = storage && storage.getItem(GEMINI_STORAGE_KEYS.model);
+    const modeloNormalizado = typeof modeloGuardado === "string" ? modeloGuardado.trim() : "";
+    const modeloValido = modeloNormalizado && !/^gemini-(1\.5|2\.0)-flash/i.test(modeloNormalizado)
+        ? modeloNormalizado
+        : GEMINI_DEFAULT_MODEL;
+
+    if (storage && modeloValido !== modeloNormalizado) {
+        storage.setItem(GEMINI_STORAGE_KEYS.model, modeloValido);
+    }
+
+    return {
+        apiKey: (storage && storage.getItem(GEMINI_STORAGE_KEYS.apiKey)) || GEMINI_API_KEY,
+        model: modeloValido
+    };
+}
+
+function guardarConfiguracionGemini(configuracion = {}) {
+    const storage = window.localStorage;
+    if (!storage) {
+        return obtenerConfiguracionGemini();
+    }
+
+    if (typeof configuracion.apiKey === "string" && configuracion.apiKey.trim()) {
+        storage.setItem(GEMINI_STORAGE_KEYS.apiKey, configuracion.apiKey.trim());
+    }
+
+    if (typeof configuracion.model === "string" && configuracion.model.trim()) {
+        storage.setItem(GEMINI_STORAGE_KEYS.model, configuracion.model.trim());
+    }
+
+    return obtenerConfiguracionGemini();
+}
+
+window.configurarGemini = guardarConfiguracionGemini;
+window.obtenerConfiguracionGemini = obtenerConfiguracionGemini;
 
 // Sistema prompt - Instrucciones para Gemini
 // Puedes modificar esto para cambiar cómo Gemini responde
@@ -38,23 +83,28 @@ Responde SIEMPRE en este formato JSON exacto (sin comentarios adicionales):
 Si no puedes identificar el objeto, usa "Objeto desconocido" como nombre.`;
 
 // Distancia a la que aparecerá la etiqueta 3D frente al usuario (en metros)
-// Valores típicos: 0.5 a 2.0 metros
-const LABEL_DISTANCE = 1.0;
+// Para esquina: 0.5 metros frente al usuario
+const LABEL_DISTANCE = 0.5;
 
-// Tamaño del texto en la etiqueta 3D
-// Valores típicos: 0.1 a 0.5
-const LABEL_TEXT_SIZE = 0.15;
+// Tamaño del texto en la etiqueta 3D (para esquina pequeña, similar al puntero)
+const LABEL_TEXT_SIZE = 0.04;
 
 // Duración en milisegundos que la etiqueta permanece visible
 // Luego desaparece automáticamente
 const LABEL_DURATION = 8000; // 8 segundos
 
-// Altura offset de la etiqueta (cuán arriba/abajo aparece del centro)
-// 0.3 = 30cm arriba del centro de visión
-const LABEL_VERTICAL_OFFSET = 0.3;
+// Posición de la etiqueta en esquina (relativa a la cámara)
+// Esquina superior derecha, cerca de la vista
+const LABEL_CORNER_X = 0.2;
+const LABEL_CORNER_Y = 0.28;
+const LABEL_CORNER_Z = -0.4;
+
+// Variable global para guardar la entidad de etiqueta actual (mientras se analiza)
+let etiquetaActualEntity = null;
 
 // Porcentaje del frame que se recorta alrededor del centro antes de enviarlo a la IA.
-const CENTRAL_CROP_RATIO = 0.28;
+// Aumentado para capturar más área y evitar problemas de imagen muy pequeña
+const CENTRAL_CROP_RATIO = 0.6;
 
 // ============================================================================
 // VARIABLES GLOBALES
@@ -451,6 +501,10 @@ async function capturarYAnalizar() {
     procesandoSolicitud = true;
     setEstadoAnalisis(true, "Analizando la imagen...");
     actualizarPanelDepuracion("Analizando la imagen...");
+    
+    // Mostrar etiqueta "Analizando" mientras procesa
+    mostrarMensajeAnalizado("⏳ Analizando...", "Procesando imagen con IA...");
+    
     await reportarTerminal("analysis_start", {
         message: "Inicio de captura y análisis",
         mode: scene && scene.is("vr-mode") ? "vr" : "desktop"
@@ -501,7 +555,8 @@ async function capturarYAnalizar() {
         console.log("✓ API Key válida");
         
         // Paso 3: Enviar a Gemini
-        console.log("🚀 Enviando a Gemini 1.5 Flash...");
+        const configuracionGemini = obtenerConfiguracionGemini();
+        console.log(`🚀 Enviando a Gemini ${configuracionGemini.model}...`);
         const respuesta = await enviarAGemini(imageBase64);
         
         // Paso 4: Procesar respuesta
@@ -682,48 +737,60 @@ function capturarRegionCentralEnBase64() {
             throw new Error("Canvas de A-Frame no disponible");
         }
 
-        const sourceWidth = aframeCanvas.width;
-        const sourceHeight = aframeCanvas.height;
-        const cropSize = Math.floor(Math.min(sourceWidth, sourceHeight) * CENTRAL_CROP_RATIO);
-        const cropX = Math.floor((sourceWidth - cropSize) / 2);
-        const cropY = Math.floor((sourceHeight - cropSize) / 2);
-
-        const offscreenCanvas = document.createElement("canvas");
-        offscreenCanvas.width = cropSize;
-        offscreenCanvas.height = cropSize;
-
-        const context = offscreenCanvas.getContext("2d");
-        if (!context) {
-            throw new Error("No se pudo crear el contexto 2D para la captura central");
+        // Hacer invisible el reticle temporalmente para que no aparezca en la captura
+        if (reticleEntity) {
+            reticleEntity.object3D.visible = false;
         }
 
-        context.drawImage(
-            aframeCanvas,
-            cropX,
-            cropY,
-            cropSize,
-            cropSize,
-            0,
-            0,
-            cropSize,
-            cropSize
-        );
+        try {
+            const sourceWidth = aframeCanvas.width;
+            const sourceHeight = aframeCanvas.height;
+            const cropSize = Math.floor(Math.min(sourceWidth, sourceHeight) * CENTRAL_CROP_RATIO);
+            const cropX = Math.floor((sourceWidth - cropSize) / 2);
+            const cropY = Math.floor((sourceHeight - cropSize) / 2);
 
-        const imageData = offscreenCanvas.toDataURL("image/jpeg", 0.85);
+            const offscreenCanvas = document.createElement("canvas");
+            offscreenCanvas.width = cropSize;
+            offscreenCanvas.height = cropSize;
 
-        if (!imageData) {
-            throw new Error("No se pudo convertir la captura central a Base64");
+            const context = offscreenCanvas.getContext("2d");
+            if (!context) {
+                throw new Error("No se pudo crear el contexto 2D para la captura central");
+            }
+
+            context.drawImage(
+                aframeCanvas,
+                cropX,
+                cropY,
+                cropSize,
+                cropSize,
+                0,
+                0,
+                cropSize,
+                cropSize
+            );
+
+            const imageData = offscreenCanvas.toDataURL("image/jpeg", 0.85);
+
+            if (!imageData) {
+                throw new Error("No se pudo convertir la captura central a Base64");
+            }
+
+            const base64String = imageData.split(",")[1];
+
+            if (!base64String) {
+                throw new Error("Base64 de la captura central está vacío");
+            }
+
+            console.log("  Tamaño del recorte central:", cropSize + "x" + cropSize);
+            console.log("  Tamaño del frame recortado:", (base64String.length / 1024).toFixed(2), "KB");
+            return base64String;
+        } finally {
+            // Hacer visible el reticle nuevamente
+            if (reticleEntity) {
+                reticleEntity.object3D.visible = true;
+            }
         }
-
-        const base64String = imageData.split(",")[1];
-
-        if (!base64String) {
-            throw new Error("Base64 de la captura central está vacío");
-        }
-
-        console.log("  Tamaño del recorte central:", cropSize + "x" + cropSize);
-        console.log("  Tamaño del frame recortado:", (base64String.length / 1024).toFixed(2), "KB");
-        return base64String;
     } catch (error) {
         console.error("✗ Error al capturar la región central:", error.message);
         throw error;
@@ -743,6 +810,10 @@ async function enviarAGemini(imageBase64) {
      */
     
     try {
+        const configuracionGemini = obtenerConfiguracionGemini();
+        const modelosAProbar = [configuracionGemini.model, ...GEMINI_FALLBACK_MODELS.filter((modelo) => modelo !== configuracionGemini.model)];
+        const geminiApiBase = "https://generativelanguage.googleapis.com/v1beta/models";
+
         // Construir el payload (cuerpo de la solicitud)
         // Gemini acepta múltiples formatos: base64, text, url, etc.
         const payload = {
@@ -781,30 +852,69 @@ async function enviarAGemini(imageBase64) {
             }
         };
         
-        // Realizar la solicitud POST a la API de Gemini
-        const respuesta = await fetch(`${GEMINI_API_URL}?key=${GEMINI_API_KEY}`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify(payload)
-        });
+        let respuesta = null;
+        let ultimoErrorHttp = null;
 
-        console.log("🌐 Respuesta HTTP Gemini:", respuesta.status, respuesta.statusText);
-        await reportarTerminal("gemini_http", {
-            status: respuesta.status,
-            statusText: respuesta.statusText
-        });
-        
+        for (const modelo of modelosAProbar) {
+            const geminiApiUrl = `${geminiApiBase}/${modelo}:generateContent`;
+
+            // Realizar la solicitud POST a la API de Gemini
+            respuesta = await fetch(`${geminiApiUrl}?key=${configuracionGemini.apiKey}`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(payload)
+            });
+
+            console.log("🌐 Respuesta HTTP Gemini:", respuesta.status, respuesta.statusText, "modelo:", modelo);
+            await reportarTerminal("gemini_http", {
+                status: respuesta.status,
+                statusText: respuesta.statusText,
+                model: modelo
+            });
+
+            if (respuesta.ok) {
+                if (modelo !== configuracionGemini.model) {
+                    guardarConfiguracionGemini({ model: modelo });
+                }
+                break;
+            }
+
+            let errorData = {};
+            try {
+                errorData = await respuesta.json();
+            } catch (parseHttpError) {
+                errorData = { error: { message: `HTTP ${respuesta.status}` } };
+            }
+
+            ultimoErrorHttp = { respuesta, errorData, modelo };
+
+            if (respuesta.status !== 404) {
+                break;
+            }
+        }
+
         // Verificar si la solicitud fue exitosa
-        if (!respuesta.ok) {
-            const errorData = await respuesta.json();
+        if (!respuesta || !respuesta.ok) {
+            const errorData = ultimoErrorHttp ? ultimoErrorHttp.errorData : { error: { message: "Sin respuesta de Gemini" } };
+            const status = ultimoErrorHttp && ultimoErrorHttp.respuesta ? ultimoErrorHttp.respuesta.status : 500;
             console.error("✗ Error HTTP de Gemini:", errorData);
             await reportarTerminal("gemini_error", {
-                status: respuesta.status,
+                status,
                 error: errorData
             });
-            throw new Error(`Error Gemini (${respuesta.status}): ${errorData.error.message}`);
+
+            if (status === 429) {
+                throw new Error(
+                    "Gemini devolvió 429: la cuota de este proyecto o modelo está agotada o no tiene billing activo. " +
+                    "Si quieres que vuelva a funcionar mañana, necesitas una clave/proyecto con cuota real o un plan pagado; " +
+                    "el cambio de modelo solo ayuda si ese otro modelo sí tiene cuota disponible. " +
+                    `Detalle: ${errorData?.error?.message || "sin detalle"}`
+                );
+            }
+
+            throw new Error(`Error Gemini (${status}): ${errorData?.error?.message || "sin detalle"}`);
         }
         
         // Parsear la respuesta JSON
@@ -867,17 +977,36 @@ function crearEtiqueta3D(datos, anclaje = null) {
         // Generar ID único para la etiqueta
         const labelId = "label-" + Date.now();
         
-        // Crear contenedor que mira hacia la cámara
+        // Crear contenedor que se mueve con la cámara (anclado a ella)
         const labelEntity = document.createElement("a-entity");
         labelEntity.setAttribute("id", labelId);
-        const posicionBase = obtenerPosicionEtiqueta(anclaje);
-        labelEntity.setAttribute("position", `${posicionBase.x} ${posicionBase.y} ${posicionBase.z}`);
-        labelEntity.setAttribute("look-at", "[camera]");
         
-        // === FONDO VISUAL (rectángulo con borde) ===
+        // Si no hay anclaje (resultado normal), usar esquina fija a la cámara
+        if (!anclaje) {
+            labelEntity.setAttribute("position", `${LABEL_CORNER_X} ${LABEL_CORNER_Y} ${LABEL_CORNER_Z}`);
+            labelEntity.setAttribute("rotation", "0 0 0");
+            
+            // Añadir directamente dentro de la cámara para que se mueva con ella
+            const aCamera = document.querySelector("a-camera");
+            if (aCamera) {
+                aCamera.appendChild(labelEntity);
+            } else if (camera && camera.appendChild) {
+                camera.appendChild(labelEntity);
+            } else {
+                labelsContainer.appendChild(labelEntity);
+            }
+        } else {
+            // Para objetos anclados, usar la posición calculada
+            const posicionBase = obtenerPosicionEtiqueta(anclaje);
+            labelEntity.setAttribute("position", `${posicionBase.x} ${posicionBase.y} ${posicionBase.z}`);
+            labelEntity.setAttribute("look-at", "[camera]");
+            labelsContainer.appendChild(labelEntity);
+        }
+        
+        // === FONDO VISUAL (rectángulo pequeño, similar al puntero) ===
         const bgBox = document.createElement("a-box");
-        bgBox.setAttribute("width", "2.5");
-        bgBox.setAttribute("height", "1.4");
+        bgBox.setAttribute("width", "0.5");
+        bgBox.setAttribute("height", "0.35");
         bgBox.setAttribute("depth", "0.1");
         bgBox.setAttribute("color", "#0a1a3a");
         bgBox.setAttribute("material", {
@@ -891,8 +1020,8 @@ function crearEtiqueta3D(datos, anclaje = null) {
         
         // === BORDE BRILLANTE ===
         const border = document.createElement("a-box");
-        border.setAttribute("width", "2.6");
-        border.setAttribute("height", "1.5");
+        border.setAttribute("width", "0.55");
+        border.setAttribute("height", "0.4");
         border.setAttribute("depth", "0.05");
         border.setAttribute("color", "#00ff88");
         border.setAttribute("material", {
@@ -911,7 +1040,7 @@ function crearEtiqueta3D(datos, anclaje = null) {
         textEntity.setAttribute("value", textoCompleto);
         textEntity.setAttribute("align", "center");
         textEntity.setAttribute("anchor", "center");
-        textEntity.setAttribute("wrapCount", "25");
+        textEntity.setAttribute("wrapCount", "10");
         textEntity.setAttribute("color", "#00ffff");
         textEntity.setAttribute("font", "roboto");
         textEntity.setAttribute("fontSize", LABEL_TEXT_SIZE);
@@ -923,10 +1052,13 @@ function crearEtiqueta3D(datos, anclaje = null) {
         });
         labelEntity.appendChild(textEntity);
         
-        // Añadir la entidad al contenedor de etiquetas
-        labelsContainer.appendChild(labelEntity);
+        // La entidad ya fue añadida al contenedor apropiado en la sección anterior
         
-        console.log("✓ Etiqueta 3D creada (inmersiva):", labelId);
+        // Guardar referencia a la etiqueta actual si está anclada a la cámara
+        if (!anclaje) {
+            etiquetaActualEntity = labelEntity;
+        }
+        
         
         // === ANIMACIÓN: Aparición ===
         const animFadeIn = document.createElement("a-animation");
@@ -980,15 +1112,35 @@ function crearEtiqueta3D(datos, anclaje = null) {
         
     } catch (error) {
         console.error("✗ Error al crear etiqueta 3D:", error);
-        mostrarMensajeError("Error al mostrar etiqueta");
+        // No llamar a mostrarMensajeError para evitar loop infinito
     }
 }
 
-function obtenerPosicionEtiqueta(anclaje) {
-    if (!anclaje) {
-        return { x: 0, y: LABEL_VERTICAL_OFFSET, z: -LABEL_DISTANCE };
+// ============================================================================
+// FUNCIÓN: Mostrar mensaje de análisis en progreso
+// ============================================================================
+function mostrarMensajeAnalizado(titulo, mensaje) {
+    /**
+     * Muestra o reemplaza el mensaje de análisis mientras Gemini procesa.
+     * Reutiliza la etiqueta actual si existe, o crea una nueva.
+     */
+    
+    // Eliminar etiqueta anterior si existe
+    if (etiquetaActualEntity) {
+        etiquetaActualEntity.remove();
+        etiquetaActualEntity = null;
     }
+    
+    // Crear nueva etiqueta con el mensaje de análisis
+    crearEtiqueta3D({
+        objeto: titulo,
+        dato_curioso: mensaje
+    });
+}
 
+function obtenerPosicionEtiqueta(anclaje) {
+    // Esta función ahora solo se usa para objetos anclados
+    // Para etiquetas de esquina, se usa LABEL_CORNER_* en crearEtiqueta3D
     const centro = anclaje.center || anclaje.point || new THREE.Vector3();
     const tamanoY = anclaje.size ? anclaje.size.y : 0;
     const offsetY = Math.max(0.18, tamanoY * 0.5 + 0.12);
@@ -1129,7 +1281,7 @@ async function reportarTerminal(evento, data = {}) {
 ║  3. Intenta recargar la página (F5)                      ║
 ║  4. En Quest: Intenta entrar en VR mode (botón)          ║
 ║                                                            ║
-║  API Key: ${GEMINI_API_KEY ? "✓ CONFIGURADA" : "✗ NO CONFIGURADA"}                                    ║
+║  Gemini: ${obtenerConfiguracionGemini().model} | API Key: ${obtenerConfiguracionGemini().apiKey ? "✓ CONFIGURADA" : "✗ NO CONFIGURADA"}                                    ║
 ║                                                            ║
 ╚════════════════════════════════════════════════════════════╝
 `);
